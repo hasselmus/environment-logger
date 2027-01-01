@@ -8,6 +8,11 @@
     "host": "0.0.0.0",
     "port": 8787
   },
+  "mqtt": {
+    "url": "mqtt://localhost:1883",
+    "username": "habitatio",
+    "password": "replace-me"
+  },
   "sources": [
     {
       "id": "example-matter",
@@ -18,6 +23,9 @@
       "nodes": [
         {
           "nodeId": 1,
+          "motion": {
+            "12": "pir-example-room"
+          },
           "channels": [
             {
               "sensor": "Example room",

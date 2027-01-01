@@ -3,6 +3,7 @@ import { loadConfig } from './config.mjs';
 import { Store } from './store.mjs';
 import { absoluteHumidity, dewPoint, metricUnits } from './metrics.mjs';
 import { startWeb } from './web.mjs';
+import { MotionPublisher } from './motion.mjs';
 import { HomebridgeSource } from './sources/homebridge.mjs';
 import { MatterDirectSource } from './sources/matter-direct.mjs';
 import { MatterServerSource } from './sources/matter-server.mjs';
@@ -81,7 +82,11 @@ function state(s) {
   if (written && !s.initial) console.log(`[state] ${s.entity}.${s.field} = ${s.value}`);
 }
 
-const handlers = { measurement, state };
+const wantsMotion = config.sources.some(source =>
+  source.enabled !== false && (source.nodes ?? []).some(node => Object.keys(node.motion ?? {}).length)
+);
+const motion = wantsMotion ? new MotionPublisher(config.mqtt) : null;
+const handlers = { measurement, state, motion };
 
 // Rehydrate the in-memory sensor state from the database before sources start.
 // This matters for derived values that combine channels which may update at
@@ -111,6 +116,7 @@ async function shutdown(signal) {
   if (stopping) return;
   stopping = true;
   console.log(`${signal}: shutting down`);
+  await motion?.close().catch(() => {});
   await Promise.allSettled(sources.map(source => source.close?.()));
   await new Promise(resolve => web.close(resolve));
   store.close();
