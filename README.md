@@ -103,6 +103,40 @@ Existing controller state can be reused during migrations by pointing `storageDi
 
 The built-in discovery currently recognises Air Quality, Temperature, Pressure, Relative Humidity, CO₂ and PM2.5 clusters. Matter cluster IDs in JSON are decimal: for example Temperature `0x0402 = 1026`, Relative Humidity `0x0405 = 1029`, CO₂ `0x040d = 1037`, PM2.5 `0x042a = 1066`, and Air Quality `0x005b = 91`.
 
+## Forwarding motion sensors to MQTT
+
+A `matter-direct` source can pass motion sensors on to an MQTT broker, for example for the [Habitatio hub](https://github.com/hasselmus/habitatio/blob/main/docs/hub.md). They use the Matter connection that is already there, so nothing needs to be paired again. Motion is only forwarded, not stored in the environmental database.
+
+1. Find the endpoint numbers. Stop the service first, because two processes must never use the same Matter storage. `matter` is the `id` of the source in `site.json`.
+
+   ```bash
+   sudo systemctl stop environment-logger
+   npm run matter-discover -- matter
+   ```
+
+   Look for lines with `motion`. The name of the sensor is at the end of the line.
+
+2. In `site.json`, add `motion` to the node that has the sensors. It maps each endpoint number to an ID of your choice. Start the IDs with `pir-` so that Habitatio shows them as motion sensors.
+
+   ```json
+   { "nodeId": 1, "motion": { "12": "pir-hall", "15": "pir-kitchen" }, "channels": [] }
+   ```
+
+   Keep the node's existing `channels`. At the top level of the file, next to `sources`, add the broker:
+
+   ```json
+   "mqtt": { "url": "mqtt://localhost:1883", "username": "habitatio", "password": "replace-me" }
+   ```
+
+3. Check and start:
+
+   ```bash
+   npm run config-check
+   sudo systemctl start environment-logger
+   ```
+
+Each sensor is published to `presence/<id>/state` on change and every 15 seconds, for example `{"occupied":true,"moving":true}`, and to `presence/<id>/availability` as `online` or `offline`.
+
 ## Optional Matter Server source
 
 The separate Open Home Foundation Matter Server path remains supported for compatibility with existing installations. A `matter-server` source maps arbitrary Matter attribute paths to metrics. For example:

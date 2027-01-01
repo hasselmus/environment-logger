@@ -8,19 +8,23 @@ const COMMON_DISCOVERY = [
   { cluster: 0x0403, name: 'pressure' },
   { cluster: 0x0405, name: 'relative_humidity' },
   { cluster: 0x040d, name: 'co2' },
-  { cluster: 0x042a, name: 'pm2_5' }
+  { cluster: 0x042a, name: 'pm2_5' },
+  { cluster: 0x0406, name: 'motion' }
 ];
 const DESCRIPTOR_CLUSTER = 0x001d;
 const DEVICE_TYPE_LIST_ATTRIBUTE = 0x0000;
 const PARTS_LIST_ATTRIBUTE = 0x0003;
 const BRIDGED_BASIC_CLUSTER = 0x0039;
 const NODE_LABEL_ATTRIBUTE = 0x0005;
+const REACHABLE_ATTRIBUTE = 0x0011;
+const OCCUPANCY_CLUSTER = 0x0406;
 
 const num = value => {
   if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 };
+const isOccupied = value => typeof value === 'object' ? Boolean(value?.occupied) : Boolean(value & 1);
 const idNum = value => Number.isFinite(Number(value)) ? Number(value) : value;
 const nodeKey = value => String(value);
 
@@ -111,6 +115,49 @@ export class MatterDirectSource {
     this.timer = null;
   }
 
+  // Motion stays in memory, where the publisher's heartbeat reads it.
+  async startMotion(nodeConfig, node) {
+    const wanted = new Map(Object.entries(nodeConfig.motion ?? {}).map(([endpoint, id]) => [Number(endpoint), id]));
+    if (!wanted.size || !this.handlers.motion) return;
+    const occupied = new Map();
+    const reachable = new Map();
+    const parents = new Map();
+    const observe = ({ endpointId, clusterId, attributeId }, value) => {
+      const endpoint = Number(endpointId);
+      const cluster = Number(clusterId);
+      const attribute = Number(attributeId);
+      if (cluster === OCCUPANCY_CLUSTER && attribute === ATTR_MEASURED && wanted.has(endpoint)) {
+        occupied.set(endpoint, isOccupied(value));
+      } else if (cluster === BRIDGED_BASIC_CLUSTER && attribute === REACHABLE_ATTRIBUTE) {
+        reachable.set(endpoint, value);
+      } else if (cluster === DESCRIPTOR_CLUSTER && attribute === PARTS_LIST_ATTRIBUTE && endpoint !== 0) {
+        for (const part of value ?? []) parents.set(Number(part), [...(parents.get(Number(part)) ?? []), endpoint]);
+      } else {
+        return;
+      }
+      const ids = cluster === OCCUPANCY_CLUSTER ? [wanted.get(endpoint)] : wanted.values();
+      for (const id of ids) this.handlers.motion.send(id);
+    };
+    node.events.attributeChanged.on(({ path: p, value }) => observe(p, value));
+    const reports = await node.getInteractionClient().getMultipleAttributes({
+      attributes: [
+        { clusterId: DESCRIPTOR_CLUSTER, attributeId: PARTS_LIST_ATTRIBUTE },
+        { clusterId: BRIDGED_BASIC_CLUSTER, attributeId: REACHABLE_ATTRIBUTE },
+        { clusterId: OCCUPANCY_CLUSTER, attributeId: ATTR_MEASURED }
+      ]
+    });
+    for (const report of reports) observe(report.path, report.value);
+    for (const [endpoint, id] of wanted) {
+      if (!occupied.has(endpoint)) console.warn(`[${this.config.id}] endpoint ${endpoint} (${id}) has no motion sensor`);
+      const devices = [endpoint, ...(parents.get(endpoint) ?? [])];
+      this.handlers.motion.add(id, () =>
+        node.isConnected && occupied.has(endpoint) && devices.every(device => reachable.get(device) !== false)
+          ? occupied.get(endpoint)
+          : null
+      );
+    }
+  }
+
   publish(nodeId, channels, pathInfo, raw, ts = Date.now()) {
     const key = channelKey(
       idNum(pathInfo.endpointId),
@@ -156,6 +203,7 @@ export class MatterDirectSource {
       const channels = channelMap(nodeConfig);
       node.events.attributeChanged.on(({ path: p, value }) => this.publish(nodeId, channels, p, value));
       this.nodes.set(nodeKey(nodeId), { nodeId, node, channels });
+      await this.startMotion(nodeConfig, node);
     }
 
     await this.refresh();
@@ -213,7 +261,10 @@ async function discoveryForNode(matter, controller, rawNodeId, sourceId) {
       parts.set(Number(endpoint), report.value.map(Number));
     }
     const known = COMMON_DISCOVERY.find(item => item.cluster === cluster && attribute === ATTR_MEASURED);
-    if (known) rows.push({ endpoint: Number(endpoint), kind: known.name, raw: report.value });
+    if (known) {
+      const raw = cluster === OCCUPANCY_CLUSTER ? isOccupied(report.value) : report.value;
+      rows.push({ endpoint: Number(endpoint), kind: known.name, raw });
+    }
   }
 
   console.log(`\n[${sourceId}] Matter node ${rawNodeId} environmental attributes:`);
@@ -223,7 +274,7 @@ async function discoveryForNode(matter, controller, rawNodeId, sourceId) {
       ? parents.map(p => `${p}${labels.get(p) ? ` (${labels.get(p)})` : ''}`).join(', ')
       : '-';
     console.log(
-      `  endpoint ${String(row.endpoint).padStart(3)}  ${row.kind.padEnd(18)} raw=${String(row.raw).padEnd(10)} parent=${parent}`
+      `  endpoint ${String(row.endpoint).padStart(3)}  ${row.kind.padEnd(18)} raw=${String(row.raw).padEnd(10)} parent=${parent}${labels.get(row.endpoint) ? ` name=${labels.get(row.endpoint)}` : ''}`
     );
   }
   if (!rows.length) console.log('  (No common environmental measurement attributes found.)');

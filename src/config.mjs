@@ -46,5 +46,23 @@ export function validateConfig(config) {
       throw new Error(`Unsupported source type ${source.type} for ${source.id}.`);
     }
   }
+  const motionIds = new Set();
+  for (const source of config.sources) {
+    for (const node of source.nodes ?? []) {
+      for (const [endpoint, id] of Object.entries(node.motion ?? {})) {
+        if (!['matter-direct', 'matter-bridge'].includes(source.type)) {
+          throw new Error(`${source.id}: motion needs a matter-direct source.`);
+        }
+        if (!/^\d+$/.test(endpoint) || !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id)) {
+          throw new Error(`${source.id}: motion maps endpoint numbers to lowercase ids, such as {"12": "pir-hall"}.`);
+        }
+        if (motionIds.has(id)) throw new Error(`Duplicate motion id: ${id}`);
+        motionIds.add(id);
+      }
+    }
+  }
+  if (motionIds.size && !/^mqtts?:\/\//.test(config.mqtt?.url ?? '')) {
+    throw new Error('motion needs mqtt.url, such as mqtt://localhost:1883.');
+  }
   return true;
 }
